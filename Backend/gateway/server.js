@@ -101,6 +101,7 @@ app.get(`/${BasePath}/health`, (req, res) => {
 const server = app.listen(PORT, () => {
   console.log(`gateway listening on ${ORIGIN} (docs: ${ORIGIN}/api-docs)`);
 });
+server.requestTimeout = 600_000; // Allow up to 10 min for CPU-bound AI evaluations
 
 server.on("error", (err) => {
   console.error("listen failed:", err);

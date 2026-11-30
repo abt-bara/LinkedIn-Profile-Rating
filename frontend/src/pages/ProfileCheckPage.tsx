@@ -775,8 +775,8 @@ export function ProfileCheckPage() {
               >
                 <p className="notice analysis-wait-notice">
                   🤖 AI analysis in progress — this takes{" "}
-                  <strong>30–60 s on GPU</strong> or up to{" "}
-                  <strong>3 minutes on CPU</strong>. Please wait…
+                  <strong>30–60 s on GPU</strong> or{" "}
+                  <strong>3–5 minutes on CPU</strong>. Please wait…
                 </p>
                 <ul className="analysis-skeleton-list" aria-hidden="true">
                   {Array.from({ length: 5 }, (_, index) => (

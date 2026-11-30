@@ -69,7 +69,7 @@ function parseUpload(req, res, next) {
   upload(req, res, (err) => {
     if (!err) return next();
     if (err.code === "LIMIT_FILE_SIZE") {
-      return res.status(413).json({ message: "File is too large (max 5 MB)." });
+      return res.status(413).json({ message: "File is too large (max 15 MB)." });
     }
     return res.status(400).json({ message: "Invalid upload." });
   });
@@ -143,7 +143,7 @@ router.post(
         "analysis",
         `${config.server_url.ai_server}/analyze`,
         { method: "POST", body: form },
-        300_000,  // 5-minute timeout — local LLM needs up to 200s on CPU, 30s on GPU
+        600_000,  // 10-minute timeout — local LLM needs ~3-5 min on CPU, ~30s on GPU
       );
       if ([400, 415, 422].includes(aiRes.status)) {
         return res

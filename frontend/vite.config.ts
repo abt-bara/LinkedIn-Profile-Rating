@@ -7,6 +7,8 @@ export default defineConfig(({ mode }) => {
     '/api': {
       target: env.VITE_API_PROXY_TARGET || 'http://localhost:3001',
       changeOrigin: true,
+      timeout: 600_000,
+      proxyTimeout: 600_000,
     },
   }
 

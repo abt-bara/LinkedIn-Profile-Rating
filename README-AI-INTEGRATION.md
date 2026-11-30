@@ -1,9 +1,9 @@
 # AI Integration — Branch `ai-integration`
 
 > **Who is this for?**  
-> This branch wires the real AI evaluator (built by @elyes-temimi) into the existing
-> LinkedIn Profile Rating stack. The gateway already called a stub at `localhost:8000`;
-> this branch replaces that stub with a fully working local-LLM evaluation service.
+> This branch wires the real AI evaluator (`d:\linkedin_evaluator`) into the existing
+> LinkedIn Profile Rating stack. The gateway already called `localhost:8000/analyze`;
+> this branch updates timeouts, forwards the student's target objective, and adds objective selectors in the UI.
 
 ---
 
@@ -11,29 +11,52 @@
 
 | File | Change |
 |---|---|
-| `Backend/gateway/routers/analysis.js` | Raised multer limit 5 MB → 15 MB; timeout 20 s → 300 s; forwards `position_type`, `domain`, `level`, `timeline` to AI server |
+| `Backend/gateway/routers/analysis.js` | Raised multer limit & error text (15 MB); timeout `20 s -> 600 s` (10 min for CPU testing); forwards `position_type`, `domain`, `level`, `timeline` to AI server |
+| `Backend/gateway/server.js` | Set `server.requestTimeout = 600_000` so Node doesn't close long CPU AI requests at 5 min |
+| `frontend/vite.config.ts` | Set `/api` proxy `timeout` and `proxyTimeout` to `600_000` ms |
 | `frontend/src/services/httpClient.ts` | Added `AnalysisObjective` type; `analyze()` now accepts and forwards objective fields |
 | `frontend/src/pages/ProfileCheckPage.tsx` | Added domain / position / level selector UI above the upload button; AI wait notice during analysis |
 | `frontend/src/App.css` | Styles for the new objective selectors and wait notice |
 
 ---
 
-## How to run the full stack
+## How to run the full stack locally
 
 ### Prerequisites
 
-- Node 18+ and npm (or pnpm)
-- Python 3.10+
-- [Ollama](https://ollama.com) installed and running (`ollama serve`)
-- Models pulled:
-  ```
+- **Node 18+** and `npm`
+- **Python 3.10+** (with `python-dotenv` for `db-server`)
+- **Redis** running on `127.0.0.1:6379` (required by `Backend/auth server`)
+- **[Ollama](https://ollama.com)** running (`ollama serve`) with:
+  ```powershell
   ollama pull llama3.1
   ollama pull qwen2.5vl:7b
+  ```
+- **`Backend/shared/.env`** configured (copy from `Backend/shared/.env.example` and add `DB_SERVICE_TOKEN` + `AUTH_INTERNAL_TOKEN`):
+  ```env
+  LINKEDIN_CLIENT_ID=your-linkedin-client-id
+  LINKEDIN_CLIENT_SECRET=your-linkedin-client-secret
+  LINKEDIN_REDIRECT_URI=http://localhost:4173/api/signin/callback
+  AUTH_INTERNAL_TOKEN=replace-with-a-shared-secret
+  DB_SERVICE_TOKEN=replace-with-another-shared-secret
   ```
 
 ---
 
-### 1 — Start the AI server (Elyes's machine / the "server" PC)
+### 1 — Start Redis (port `6379`)
+
+Via WSL Ubuntu / Docker / native Redis:
+
+```powershell
+# Example with WSL:
+wsl -d Ubuntu -u root -e service redis-server start
+```
+
+---
+
+### 2 — Start the AI server (port `8000`)
+
+In the AI core repository (`linkedin_evaluator`):
 
 ```powershell
 cd d:\linkedin_evaluator
@@ -44,53 +67,58 @@ python build_kb.py
 # First run only: create the custom Ollama model
 ollama create linkedin-evaluator -f Modelfile
 
-# Start the FastAPI server (stays running)
+# Start the FastAPI server
 python run_server.py
 ```
 
-The server listens on **http://localhost:8000**.
+The AI server listens on **`http://localhost:8000`**.
 
-Default `.env` settings that matter:
+---
 
-```
-OLLAMA_MODEL=linkedin-evaluator
-OLLAMA_VISION_MODEL=qwen2.5vl:7b
-MAX_CONCURRENT_EVALS=3
-# API_KEY=changeme   ← uncomment to require X-API-Key header
+### 3 — Start the DB server (port `3003`)
+
+```powershell
+cd Backend\db-server
+python server.py
 ```
 
 ---
 
-### 2 — Start the gateway + auth + db services
+### 4 — Start the Auth server (port `3002`)
 
 ```powershell
-cd D:\LinkedIn-Profile-Rating\Backend
-
-# Install deps (first time)
-npm install
-
-# Start all services (gateway :3001, auth :3002, db :3003, linkedin-oauth :3005)
+cd "Backend\auth server"
+npm install   # first time
 npm run dev
 ```
 
-The gateway calls `http://localhost:8000/analyze` (configured in
-`Backend/gateway/config/config.json`).
-
 ---
 
-### 3 — Start the frontend
+### 5 — Start the Gateway (port `3001`)
 
 ```powershell
-cd D:\LinkedIn-Profile-Rating\frontend
-npm install
+cd Backend\gateway
+npm install   # first time
 npm run dev
 ```
 
-Frontend runs on **http://localhost:4173** (or the port Vite picks).
+_(Optional — only needed if testing LinkedIn OAuth sign-up: run `node --env-file=../shared/.env server.js` inside `Backend/linkedIn-auth-server` with Express installed or `NODE_PATH` pointing to `../gateway/node_modules`.)_
 
 ---
 
-## API contract  (gateway → AI server)
+### 6 — Start the Frontend (port `4173`)
+
+```powershell
+cd frontend
+npm install   # first time
+npm run dev
+```
+
+Open **`http://localhost:4173`** in your browser.
+
+---
+
+## API contract (gateway → AI server)
 
 ```
 POST http://localhost:8000/analyze
@@ -108,7 +136,7 @@ Response (JSON):
 
 ```json
 {
-  "analysis_result":             "{ … rich JSON string … }",
+  "analysis_result":             "{ ... rich JSON string ... }",
   "completeness":                72,
   "content_quality":             58,
   "keyword_and_role_relevance":  64,
@@ -120,46 +148,13 @@ Response (JSON):
 }
 ```
 
-The gateway extracts `analysis_result` and returns it as `text/plain`.
+The gateway stores all 8 scores + `analysis_result` in `db-server` and returns `analysis_result` as `text/plain`.
 The frontend's `AnalysisContent` component auto-parses it as JSON.
 
 ---
 
-## Concurrency
+## Concurrency & Hardware Tuning
 
-`MAX_CONCURRENT_EVALS=3` in `.env` limits simultaneous LLM evaluations.
-Extra requests queue and are served when a slot frees up — no crash, no timeout.
-
-For the forum demo with 3–10 people:
-- **GPU (8 GB VRAM)**: ~15–30 s per evaluation → 3 slots is fine
-- **CPU only**: ~2–3 min per evaluation → tell users to wait
-
----
-
-## Upgrading the LLM (when moving to the 8 GB GPU desktop)
-
-```powershell
-# Pull a quantised 8-B model that fits in 8 GB VRAM comfortably
-ollama pull llama3.1:8b-instruct-q8_0
-
-# Rebuild the custom model
-# Edit Modelfile: change first line to `FROM llama3.1:8b-instruct-q8_0`
-ollama create linkedin-evaluator -f d:\linkedin_evaluator\Modelfile
-
-# Update .env
-OLLAMA_MODEL=linkedin-evaluator
-```
-
-Expected evaluation time: **15–30 s** instead of 3 min.
-
----
-
-## Notes for the friend doing frontend/backend
-
-- The AI server **replaces** the stub at `localhost:8000` — no other backend change needed.
-- The gateway already has a 5-minute timeout on the AI call (set in this branch).
-- `analysis_result` is a JSON string, not a plain text string. The existing
-  `AnalysisContent` component already handles this via `parseAnalysisValue()`.
-- If you want to require an API key, set `API_KEY=your_secret` in
-  `d:\linkedin_evaluator\.env` and add header `X-API-Key: your_secret` in
-  `Backend/gateway/routers/analysis.js` when forwarding to the AI server.
+- `MAX_CONCURRENT_EVALS=3` in `linkedin_evaluator/.env` bounds simultaneous LLM evaluations via an asyncio semaphore; extra requests queue cleanly instead of crashing Ollama.
+- **GPU (8 GB VRAM desktop)**: pull `llama3.1` (Q4/Q8 fits in 8 GB) → ~15–30 s per evaluation.
+- **CPU only**: ~3–5 min per evaluation; all gateway/Vite timeouts are set to 10 minutes (`600_000` ms) to accommodate CPU testing.
