@@ -62,7 +62,7 @@ const internalHeaders = (cookie) => ({
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  limits: { fileSize: 15 * 1024 * 1024, files: 1 },  // raised to 15 MB to match frontend
 }).single("file"); // must match formData.append('file', file)
 
 function parseUpload(req, res, next) {
@@ -129,11 +129,21 @@ router.post(
         req.file.originalname,
       );
 
+      // Forward optional objective fields from the request body (added by frontend)
+      const position_type = req.body?.position_type ?? "PFE";
+      const domain        = req.body?.domain        ?? "AI";
+      const level         = req.body?.level         ?? "Licence 3";
+      const timeline      = req.body?.timeline      ?? "2025";
+      form.append("position_type", position_type);
+      form.append("domain",        domain);
+      form.append("level",         level);
+      form.append("timeline",      timeline);
+
       const aiRes = await callService(
         "analysis",
         `${config.server_url.ai_server}/analyze`,
         { method: "POST", body: form },
-        20_000,
+        300_000,  // 5-minute timeout — local LLM needs up to 200s on CPU, 30s on GPU
       );
       if ([400, 415, 422].includes(aiRes.status)) {
         return res

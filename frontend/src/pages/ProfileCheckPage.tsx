@@ -19,6 +19,7 @@ import {
   COLOR_MAP,
   getAnalyses,
   type AnalysisRecord,
+  type AnalysisObjective,
 } from "../services/httpClient";
 import { profileService } from "../services/profileService";
 
@@ -148,6 +149,14 @@ export function ProfileCheckPage() {
   const [magicLink, setMagicLink] = useState<string | null>(null);
   const [magicLinkLoading, setMagicLinkLoading] = useState(false);
   const [magicLinkError, setMagicLinkError] = useState<string | null>(null);
+
+  /* ---- Objective selectors ---------------------------------------------- */
+  const [positionType, setPositionType] =
+    useState<AnalysisObjective["position_type"]>("PFE");
+  const [domain, setDomain] =
+    useState<AnalysisObjective["domain"]>("AI");
+  const [level, setLevel] =
+    useState<AnalysisObjective["level"]>("Licence 3");
 
   const loadAnalyses = useCallback(async () => {
     setHistoryLoading(true);
@@ -280,7 +289,7 @@ export function ProfileCheckPage() {
     setIsResultOpen(false);
 
     try {
-      const result = await analyze(file);
+      const result = await analyze(file, { position_type: positionType, domain, level });
       setAnalysisResult(result);
       setIsResultOpen(true);
       await loadAnalyses();
@@ -673,6 +682,62 @@ export function ProfileCheckPage() {
             <h2>Check your LinkedIn profile</h2>
             <p>Drop your profile PDF here, or choose a file. Max 15 MB.</p>
 
+            {/* ---- Objective selectors ---- */}
+            <div className="objective-selectors">
+              <label className="objective-label">
+                <span>I&apos;m looking for</span>
+                <select
+                  value={positionType}
+                  disabled={uploading}
+                  onChange={(e) =>
+                    setPositionType(
+                      e.target.value as AnalysisObjective["position_type"],
+                    )
+                  }
+                >
+                  <option value="PFE">PFE (End-of-study project)</option>
+                  <option value="Internship">Internship</option>
+                  <option value="Summer">Summer internship</option>
+                  <option value="Part-time">Part-time</option>
+                  <option value="Full-time">Full-time job</option>
+                </select>
+              </label>
+              <label className="objective-label">
+                <span>Domain</span>
+                <select
+                  value={domain}
+                  disabled={uploading}
+                  onChange={(e) =>
+                    setDomain(e.target.value as AnalysisObjective["domain"])
+                  }
+                >
+                  <option value="AI">AI / Machine Learning</option>
+                  <option value="Data">Data Science / Analytics</option>
+                  <option value="Web">Web Development</option>
+                  <option value="Network">Networks / Infrastructure</option>
+                  <option value="Cybersecurity">Cybersecurity</option>
+                  <option value="DevOps">DevOps / Cloud</option>
+                </select>
+              </label>
+              <label className="objective-label">
+                <span>Academic level</span>
+                <select
+                  value={level}
+                  disabled={uploading}
+                  onChange={(e) =>
+                    setLevel(e.target.value as AnalysisObjective["level"])
+                  }
+                >
+                  <option value="Licence 1">Licence 1</option>
+                  <option value="Licence 2">Licence 2</option>
+                  <option value="Licence 3">Licence 3</option>
+                  <option value="Master 1">Master 1</option>
+                  <option value="Master 2">Master 2</option>
+                  <option value="Doctorat">Doctorat</option>
+                </select>
+              </label>
+            </div>
+
             <div className="upload-actions">
               <label
                 className={`button button-primary upload-picker-trigger${uploading ? " is-disabled" : ""}`}
@@ -708,6 +773,11 @@ export function ProfileCheckPage() {
                 role="status"
                 aria-label="Analyzing profile"
               >
+                <p className="notice analysis-wait-notice">
+                  🤖 AI analysis in progress — this takes{" "}
+                  <strong>30–60 s on GPU</strong> or up to{" "}
+                  <strong>3 minutes on CPU</strong>. Please wait…
+                </p>
                 <ul className="analysis-skeleton-list" aria-hidden="true">
                   {Array.from({ length: 5 }, (_, index) => (
                     <li

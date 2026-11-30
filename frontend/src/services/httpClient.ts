@@ -223,9 +223,22 @@ function parseAnalysisHistory(value: unknown): AnalysisRecord[] {
   });
 }
 
-export async function analyze(file: File): Promise<string> {
+export type AnalysisObjective = {
+  position_type: "PFE" | "Internship" | "Part-time" | "Summer" | "Full-time";
+  domain: "AI" | "Data" | "Web" | "Network" | "Cybersecurity" | "DevOps";
+  level: "Licence 1" | "Licence 2" | "Licence 3" | "Master 1" | "Master 2" | "Doctorat";
+  timeline?: string;
+};
+
+export async function analyze(file: File, objective?: AnalysisObjective): Promise<string> {
   const formData = new FormData();
   formData.append("file", file);
+
+  // Send objective fields so the AI server can tailor the evaluation
+  formData.append("position_type", objective?.position_type ?? "PFE");
+  formData.append("domain",        objective?.domain        ?? "AI");
+  formData.append("level",         objective?.level         ?? "Licence 3");
+  formData.append("timeline",      objective?.timeline      ?? "2025");
 
   const response = await httpClient.request(
     "/analyze",
