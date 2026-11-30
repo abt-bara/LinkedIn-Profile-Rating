@@ -11,6 +11,7 @@
 
 | File | Change |
 |---|---|
+| `Backend/ai server/` | Full FastAPI + RAG + local Ollama evaluator replacing the `5admbrk.py` stub (`server.py`, `run_server.py`, `src/`, `knowledge_base/`, `requirements.txt`) |
 | `Backend/gateway/routers/analysis.js` | Raised multer limit & error text (15 MB); timeout `20 s -> 600 s` (10 min for CPU testing); forwards `position_type`, `domain`, `level`, `timeline` to AI server |
 | `Backend/gateway/server.js` | Set `server.requestTimeout = 600_000` so Node doesn't close long CPU AI requests at 5 min |
 | `frontend/vite.config.ts` | Set `/api` proxy `timeout` and `proxyTimeout` to `600_000` ms |
@@ -56,22 +57,18 @@ wsl -d Ubuntu -u root -e service redis-server start
 
 ### 2 — Start the AI server (port `8000`)
 
-In the AI core repository (`linkedin_evaluator`):
-
 ```powershell
-cd d:\linkedin_evaluator
+cd "Backend\ai server"
 
-# First run only: build the knowledge base
-python build_kb.py
+# First time only: install dependencies
+python -m pip install -r requirements.txt
 
-# First run only: create the custom Ollama model
-ollama create linkedin-evaluator -f Modelfile
-
-# Start the FastAPI server
-python run_server.py
+# Start the FastAPI server (auto-builds the RAG knowledge base on first launch)
+python server.py
 ```
 
 The AI server listens on **`http://localhost:8000`**.
+It reads port `8000` from `Backend/shared/config/config.json` and automatically uses `linkedin-evaluator` (if created from `Modelfile`) or falls back to `llama3.1`.
 
 ---
 
@@ -155,6 +152,6 @@ The frontend's `AnalysisContent` component auto-parses it as JSON.
 
 ## Concurrency & Hardware Tuning
 
-- `MAX_CONCURRENT_EVALS=3` in `linkedin_evaluator/.env` bounds simultaneous LLM evaluations via an asyncio semaphore; extra requests queue cleanly instead of crashing Ollama.
+- `MAX_CONCURRENT_EVALS=3` in `Backend/ai server/.env` bounds simultaneous LLM evaluations via an asyncio semaphore; extra requests queue cleanly instead of crashing Ollama.
 - **GPU (8 GB VRAM desktop)**: pull `llama3.1` (Q4/Q8 fits in 8 GB) → ~15–30 s per evaluation.
 - **CPU only**: ~3–5 min per evaluation; all gateway/Vite timeouts are set to 10 minutes (`600_000` ms) to accommodate CPU testing.

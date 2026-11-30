@@ -1,0 +1,27 @@
+# Core
+pdfplumber>=0.11.0
+python-dotenv>=1.0.0
+
+# RAG / Vector DB (uses ChromaDB built-in default embeddings by default)
+chromadb>=0.5.0
+# Optional higher-quality embeddings (~2GB with PyTorch; set USE_SENTENCE_TRANSFORMERS=true):
+# sentence-transformers>=3.0.0
+
+# Local LLM (Ollama)
+ollama>=0.3.0
+
+# API Server
+fastapi>=0.111.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.7.0
+python-multipart>=0.0.9
+aiofiles>=23.2.1
+
+# HTTP client (for api_client_example)
+httpx>=0.27.0
+
+# Image processing
+pillow>=10.3.0
+
+# Optional: Gemini cloud fallback (set LLM_PROVIDER=gemini in .env)
+# google-generativeai>=0.7.0
