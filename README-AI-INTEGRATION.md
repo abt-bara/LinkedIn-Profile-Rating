@@ -25,8 +25,7 @@ Put each machine where it is strongest:
      ```
    - Open Windows Firewall TCP port `8000` on the Desktop, then start:
      ```powershell
-     cd "Backend\ai server"
-     python server.py
+     .\start_desktop_ai.ps1
      ```
 
 2. **Laptop (16 GB RAM) → App + DB + Auth + Gateway + Frontend + Cloudflare Tunnel**

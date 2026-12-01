@@ -3,3 +3,6 @@ plan.md
 node_modules/
 ./Backend/shared/.env
 .vscode/
+__pycache__/
+*.db-wal
+*.db-shm
