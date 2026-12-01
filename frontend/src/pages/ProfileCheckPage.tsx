@@ -139,6 +139,7 @@ export function ProfileCheckPage() {
 
   const [pdfHelpOpen, setPdfHelpOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [queueStatus, setQueueStatus] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [analysisResult, setAnalysisResult] = useState<unknown>(null);
@@ -286,10 +287,21 @@ export function ProfileCheckPage() {
 
     setUploadError(null);
     setUploading(true);
+    setQueueStatus("Uploading PDF to AI queue…");
     setIsResultOpen(false);
 
     try {
-      const result = await analyze(file, { position_type: positionType, domain, level });
+      const result = await analyze(
+        file,
+        { position_type: positionType, domain, level },
+        (status, pos) => {
+          if (status === "queued" && pos && pos > 1) {
+            setQueueStatus(`Queued (#${pos} in line) — waiting for AI slot…`);
+          } else if (status === "processing" || pos === 1) {
+            setQueueStatus("AI is analyzing your profile (typically 20–60 s on GPU)…");
+          }
+        },
+      );
       setAnalysisResult(result);
       setIsResultOpen(true);
       await loadAnalyses();
@@ -301,6 +313,7 @@ export function ProfileCheckPage() {
       );
     } finally {
       setUploading(false);
+      setQueueStatus(null);
     }
   }
 
@@ -774,9 +787,7 @@ export function ProfileCheckPage() {
                 aria-label="Analyzing profile"
               >
                 <p className="notice analysis-wait-notice">
-                  🤖 AI analysis in progress — this takes{" "}
-                  <strong>30–60 s on GPU</strong> or{" "}
-                  <strong>3–5 minutes on CPU</strong>. Please wait…
+                  🤖 {queueStatus ?? "AI analysis in progress — please wait…"}
                 </p>
                 <ul className="analysis-skeleton-list" aria-hidden="true">
                   {Array.from({ length: 5 }, (_, index) => (

@@ -28,6 +28,9 @@ LLM_PROVIDER        = os.getenv("LLM_PROVIDER", "ollama").lower()
 OLLAMA_HOST         = os.getenv("OLLAMA_HOST", "http://localhost:11434")
 OLLAMA_MODEL        = os.getenv("OLLAMA_MODEL", "llama3.1")
 OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "qwen2.5vl:7b")
+OLLAMA_NUM_CTX      = int(os.getenv("OLLAMA_NUM_CTX", "6144"))
+OLLAMA_NUM_PREDICT  = int(os.getenv("OLLAMA_NUM_PREDICT", "2500"))
+OLLAMA_KEEP_ALIVE   = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
 
 
 # ── Ollama client (lazy singleton) ─────────────────────────────────────────────
@@ -113,10 +116,11 @@ def _ollama_chat(prompt: str, model: str, temperature: float) -> str:
     response = client.chat(
         model=model,
         messages=[{"role": "user", "content": prompt}],
+        keep_alive=OLLAMA_KEEP_ALIVE,
         options={
             "temperature": temperature,
-            "num_predict": 3000,   # max tokens to generate (enough for full JSON report)
-            "num_ctx": 8192,       # context window (8k = good balance for llama3.1)
+            "num_predict": OLLAMA_NUM_PREDICT,  # max tokens to generate
+            "num_ctx": OLLAMA_NUM_CTX,          # tuned for GPU VRAM headroom
         },
     )
     return response.message.content

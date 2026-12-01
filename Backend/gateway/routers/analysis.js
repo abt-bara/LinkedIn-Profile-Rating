@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import multer from "multer";
 import config from "../../shared/config/config.json" with { type: "json" };
@@ -5,6 +6,30 @@ import { authorize } from "../services/authenticateUser.js";
 import { ACTIONS } from "../../shared/data/actions.js";
 
 const router = Router();
+const AI_SERVER_URL = (process.env.AI_SERVER_URL || config.server_url.ai_server).replace(/\/+$/, "");
+const DB_SERVER_URL = (process.env.DB_SERVER_URL || config.server_url.db_server).replace(/\/+$/, "");
+
+// Async analysis jobs (survives Cloudflare's 100s HTTP response limit for 10+ concurrent users)
+const JOB_TTL_MS = 30 * 60 * 1000;
+const analysisJobs = new Map();
+
+function pruneExpiredJobs() {
+  const cutoff = Date.now() - JOB_TTL_MS;
+  for (const [id, job] of analysisJobs) {
+    if (job.createdAt < cutoff) analysisJobs.delete(id);
+  }
+}
+
+function getQueuePosition(jobId) {
+  let pos = 0;
+  for (const [id, job] of analysisJobs) {
+    if (job.status === "queued" || job.status === "processing") {
+      pos += 1;
+      if (id === jobId) return pos;
+    }
+  }
+  return 1;
+}
 
 // ---------- helpers ----------
 
@@ -109,6 +134,64 @@ function parseUpload(req, res, next) {
  *       503: { description: Upstream service unreachable }
  *       504: { description: Upstream service timed out }
  */
+async function runAnalysisPipeline({ file, body, cookie, userId, onProcessing }) {
+  const form = new FormData();
+  form.append(
+    "file",
+    new Blob([file.buffer], { type: file.mimetype }),
+    file.originalname,
+  );
+
+  // Forward optional objective fields from the request body (added by frontend)
+  const position_type = body?.position_type ?? "PFE";
+  const domain        = body?.domain        ?? "AI";
+  const level         = body?.level         ?? "Licence 3";
+  const timeline      = body?.timeline      ?? "2025";
+  form.append("position_type", position_type);
+  form.append("domain",        domain);
+  form.append("level",         level);
+  form.append("timeline",      timeline);
+
+  if (onProcessing) onProcessing();
+
+  const aiRes = await callService(
+    "analysis",
+    `${AI_SERVER_URL}/analyze`,
+    { method: "POST", body: form },
+    600_000,  // 10-minute timeout
+  );
+  if ([400, 415, 422].includes(aiRes.status)) {
+    throw new UpstreamError("analysis", 400, "The file could not be analyzed.");
+  }
+  if (!aiRes.ok) {
+    console.error("analysis service status:", aiRes.status);
+    throw new UpstreamError("analysis", 502, "Analysis service failed.");
+  }
+
+  const data = await readJson("analysis", aiRes);
+
+  // userId comes from the session (req.user) and goes last, so nobody can override it.
+  const record = { ...data, user_id: Number(userId) };
+  const dbRes = await callService(
+    "db",
+    `${DB_SERVER_URL}/analyses`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...internalHeaders(cookie ?? ""),
+      },
+      body: JSON.stringify(record),
+    },
+  );
+  if (!dbRes.ok) {
+    console.error("db service status:", dbRes.status);
+    throw new UpstreamError("db", 502, "Could not save the analysis.");
+  }
+
+  return record.analysis_result;
+}
+
 router.post(
   "/analyze",
   authorize(ACTIONS.analysisCreate),
@@ -118,71 +201,84 @@ router.post(
       if (!req.file) {
         return res.status(400).json({ message: "A file is required." });
       }
-
-      // 1. Forward the file. No content-type header: fetch adds the multipart boundary.
-    
-
-      const form = new FormData();
-      form.append(
-        "file",
-        new Blob([req.file.buffer], { type: req.file.mimetype }),
-        req.file.originalname,
-      );
-
-      // Forward optional objective fields from the request body (added by frontend)
-      const position_type = req.body?.position_type ?? "PFE";
-      const domain        = req.body?.domain        ?? "AI";
-      const level         = req.body?.level         ?? "Licence 3";
-      const timeline      = req.body?.timeline      ?? "2025";
-      form.append("position_type", position_type);
-      form.append("domain",        domain);
-      form.append("level",         level);
-      form.append("timeline",      timeline);
-
-      const aiRes = await callService(
-        "analysis",
-        `${config.server_url.ai_server}/analyze`,
-        { method: "POST", body: form },
-        600_000,  // 10-minute timeout — local LLM needs ~3-5 min on CPU, ~30s on GPU
-      );
-      if ([400, 415, 422].includes(aiRes.status)) {
-        return res
-          .status(400)
-          .json({ message: "The file could not be analyzed." });
-      }
-      if (!aiRes.ok) {
-        console.error("analysis service status:", aiRes.status);
-        throw new UpstreamError("analysis", 502, "Analysis service failed.");
-      }
-
-      const data = await readJson("analysis", aiRes);
-      console.log(data);
-
-
-      // 2. userId comes from the session (req.user) and goes last, so nobody can override it.
-      const record = { ...data, user_id: Number(req.user.userId) }; // 3. Save
-      const dbRes = await callService(
-        "db",
-        `${config.server_url.db_server}/analyses`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            ...internalHeaders(req.headers.cookie ?? ""),
-          },
-          body: JSON.stringify(record),
-        },
-      );
-      if (!dbRes.ok) {
-        console.error("db service status:", dbRes.status);
-        throw new UpstreamError("db", 502, "Could not save the analysis.");
-      }
-
+      const analysisText = await runAnalysisPipeline({
+        file: req.file,
+        body: req.body,
+        cookie: req.headers.cookie,
+        userId: req.user.userId,
+      });
       // Plain text, because the frontend uses responseType: 'text'
-      return res.status(200).type("text/plain").send(record.analysis_result);
+      return res.status(200).type("text/plain").send(analysisText);
     } catch (err) {
       return sendError(res, err, "analyze");
     }
+  },
+);
+
+// Async job endpoints — prevents Cloudflare 100s timeout when 10 users analyze concurrently
+router.post(
+  "/analyze-async",
+  authorize(ACTIONS.analysisCreate),
+  parseUpload,
+  (req, res) => {
+    if (!req.file) {
+      return res.status(400).json({ message: "A file is required." });
+    }
+    pruneExpiredJobs();
+    const jobId = randomUUID();
+    const job = {
+      userId: String(req.user.userId),
+      status: "queued",
+      createdAt: Date.now(),
+    };
+    analysisJobs.set(jobId, job);
+    const queuePosition = getQueuePosition(jobId);
+
+    void runAnalysisPipeline({
+      file: req.file,
+      body: req.body,
+      cookie: req.headers.cookie,
+      userId: req.user.userId,
+      onProcessing: () => {
+        job.status = "processing";
+      },
+    })
+      .then((result) => {
+        job.status = "done";
+        job.result = result;
+      })
+      .catch((err) => {
+        job.status = "error";
+        job.error =
+          err instanceof UpstreamError
+            ? err.message
+            : "Analysis failed unexpectedly.";
+      });
+
+    return res.status(202).json({ jobId, status: "queued", queuePosition });
+  },
+);
+
+router.get(
+  "/analyze-status/:jobId",
+  authorize(ACTIONS.analysisCreate),
+  (req, res) => {
+    const job = analysisJobs.get(req.params.jobId);
+    if (!job) {
+      return res.status(404).json({ message: "Analysis job not found." });
+    }
+    if (job.userId !== String(req.user.userId)) {
+      return res.status(403).json({ message: "Forbidden." });
+    }
+    return res.status(200).json({
+      jobId: req.params.jobId,
+      status: job.status,
+      ...(job.status === "queued" || job.status === "processing"
+        ? { queuePosition: getQueuePosition(req.params.jobId) }
+        : {}),
+      ...(job.status === "done" ? { result: job.result } : {}),
+      ...(job.status === "error" ? { error: job.error } : {}),
+    });
   },
 );
 
@@ -232,7 +328,7 @@ router.get("/analyses", authorize(ACTIONS.analysisList), async (req, res) => {
     }
 
     // The id comes from the session; the client can never choose whose analyses to read.
-    const targetUrl = new URL(`${config.server_url.db_server}/analyses`);
+    const targetUrl = new URL(`${DB_SERVER_URL}/analyses`);
     targetUrl.searchParams.set("user_id", req.user.userId);
     targetUrl.searchParams.set("limit", String(limit));
     targetUrl.searchParams.set("order", "desc");

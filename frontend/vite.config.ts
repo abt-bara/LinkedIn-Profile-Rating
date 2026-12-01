@@ -18,11 +18,13 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 4173,
       strictPort: true,
+      allowedHosts: true,
       proxy: apiProxy,
     },
     preview: {
       port: 4173,
       strictPort: true,
+      allowedHosts: true,
       proxy: apiProxy,
     },
   }

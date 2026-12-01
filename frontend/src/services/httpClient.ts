@@ -230,7 +230,28 @@ export type AnalysisObjective = {
   timeline?: string;
 };
 
-export async function analyze(file: File, objective?: AnalysisObjective): Promise<string> {
+export type AnalysisProgressCallback = (
+  status: "queued" | "processing",
+  queuePosition?: number,
+) => void;
+
+type AsyncJobResponse = {
+  jobId: string;
+  status: "queued" | "processing" | "done" | "error";
+  queuePosition?: number;
+  result?: string;
+  error?: string;
+};
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+export async function analyze(
+  file: File,
+  objective?: AnalysisObjective,
+  onProgress?: AnalysisProgressCallback,
+): Promise<string> {
   const formData = new FormData();
   formData.append("file", file);
 
@@ -240,19 +261,43 @@ export async function analyze(file: File, objective?: AnalysisObjective): Promis
   formData.append("level",         objective?.level         ?? "Licence 3");
   formData.append("timeline",      objective?.timeline      ?? "2025");
 
-  const response = await httpClient.request(
-    "/analyze",
-    {
-      method: "POST",
-      body: formData,
-    },
-    { responseType: "text" },
-  );
+  const startRes = (await httpClient.request("/analyze-async", {
+    method: "POST",
+    body: formData,
+  })) as AsyncJobResponse;
 
-  if (typeof response !== "string" || !response.trim()) {
-    throw new Error("The analysis service returned an empty text response.");
+  if (!startRes || typeof startRes.jobId !== "string") {
+    throw new Error("The analysis service did not return a job ID.");
   }
-  return response;
+
+  onProgress?.("queued", startRes.queuePosition);
+
+  // Poll every 2.5s for up to 15 minutes (safe through Cloudflare's 100s HTTP cap)
+  const maxAttempts = 360;
+  for (let i = 0; i < maxAttempts; i++) {
+    await delay(2500);
+    const statusRes = (await httpClient.get(
+      `/analyze-status/${encodeURIComponent(startRes.jobId)}`,
+    )) as AsyncJobResponse;
+
+    if (statusRes.status === "done") {
+      if (typeof statusRes.result !== "string" || !statusRes.result.trim()) {
+        throw new Error("The analysis service returned an empty text response.");
+      }
+      return statusRes.result;
+    }
+
+    if (statusRes.status === "error") {
+      throw new Error(statusRes.error || "Analysis failed.");
+    }
+
+    onProgress?.(
+      statusRes.status === "processing" ? "processing" : "queued",
+      statusRes.queuePosition,
+    );
+  }
+
+  throw new Error("Analysis timed out waiting in queue.");
 }
 
 export async function getAnalyses(limit = 10): Promise<AnalysisRecord[]> {

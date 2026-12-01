@@ -103,6 +103,8 @@ CREATE INDEX IF NOT EXISTS idx_analysis_user_id ON analysis(user_id);
 
 def migrate_schema(conn):
     """Apply additive migrations to databases created by older server versions."""
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA busy_timeout = 30000")
     conn.executescript(SCHEMA)
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(user)")}
     for name, declaration in {
@@ -226,9 +228,10 @@ def validate(res, body, *, partial):
 
 @contextmanager
 def db(path):
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")  # off by default in SQLite, per connection
+    conn.execute("PRAGMA busy_timeout = 30000")
     try:
         with conn:  # commit on success, rollback on error
             yield conn
@@ -539,7 +542,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    with sqlite3.connect(CFG.db) as raw_conn:
+    with sqlite3.connect(CFG.db, timeout=30.0) as raw_conn:
         raw_conn.row_factory = sqlite3.Row
         raw_conn.execute("PRAGMA foreign_keys = ON")
         migrate_schema(raw_conn)

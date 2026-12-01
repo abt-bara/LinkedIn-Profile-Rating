@@ -132,9 +132,9 @@ def _sanity_clamp(report: dict, profile: dict) -> dict:
     )
     computed_score = round(weighted_sum / total_weight)
 
-    # Only override if LLM score is significantly off
+    # Only override if LLM score is significantly off (or 0 when sections exist)
     llm_score = report.get("overall_score", 0)
-    if abs(computed_score - llm_score) > 15:
+    if abs(computed_score - llm_score) > 15 or (llm_score == 0 and computed_score > 0):
         report["overall_score"] = computed_score
         # Update score band
         if computed_score < 20:
