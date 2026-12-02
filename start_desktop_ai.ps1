@@ -68,10 +68,14 @@ Write-Host "Note (same Wi-Fi only): If laptop cannot reach port 8000, run PowerS
 Write-Host '  New-NetFirewallRule -DisplayName "LinkedIn AI Server 8000" -Direction Inbound -LocalPort 8000 -Protocol TCP -Action Allow'
 Write-Host ""
 
-$Cloudflared = if (Test-Path "D:\tools\cloudflared.exe") {
+$Cloudflared = @(
+    "$Root\cloudflared.exe",
+    "$Root\tools\cloudflared.exe",
+    "C:\tools\cloudflared.exe",
     "D:\tools\cloudflared.exe"
-} else {
-    (Get-Command cloudflared -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $Cloudflared) {
+    $Cloudflared = (Get-Command cloudflared -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
 }
 
 if ($ExposeTunnel) {
@@ -79,8 +83,14 @@ if ($ExposeTunnel) {
     Start-Process -FilePath "python" -ArgumentList "server.py" -WorkingDirectory $AiDir -WindowStyle Minimized
     Start-Sleep -Seconds 3
     if (-not $Cloudflared) {
-        Write-Host "cloudflared.exe not found in PATH or D:\tools\cloudflared.exe!" -ForegroundColor Red
-        exit 1
+        New-Item -ItemType Directory -Path "C:\tools" -Force | Out-Null
+        $Cloudflared = "C:\tools\cloudflared.exe"
+        Write-Host "Downloading cloudflared.exe to $Cloudflared..." -ForegroundColor Yellow
+        curl.exe -L "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -o $Cloudflared
+        if (-not (Test-Path $Cloudflared)) {
+            Write-Host "Failed to download cloudflared.exe to $Cloudflared!" -ForegroundColor Red
+            exit 1
+        }
     }
     Write-Host "[4/4] Starting Cloudflare Tunnel for AI port 8000 (share the https://*.trycloudflare.com URL)..." -ForegroundColor Yellow
     & $Cloudflared tunnel --url http://localhost:8000 --no-autoupdate

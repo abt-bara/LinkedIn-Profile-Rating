@@ -20,11 +20,15 @@ param(
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-# Locate cloudflared.exe (D:\tools or PATH)
-$Cloudflared = if (Test-Path "D:\tools\cloudflared.exe") {
+# Locate cloudflared.exe (C:\tools, D:\tools, repo, or PATH)
+$Cloudflared = @(
+    "$Root\cloudflared.exe",
+    "$Root\tools\cloudflared.exe",
+    "C:\tools\cloudflared.exe",
     "D:\tools\cloudflared.exe"
-} else {
-    (Get-Command cloudflared -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $Cloudflared) {
+    $Cloudflared = (Get-Command cloudflared -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
 }
 
 Write-Host "============================================================" -ForegroundColor Cyan
@@ -101,6 +105,6 @@ if (-not $NoTunnel) {
         Write-Host "Starting Cloudflare Quick Tunnel (share the https://*.trycloudflare.com URL below)..." -ForegroundColor Yellow
         & $Cloudflared tunnel --url http://localhost:4173
     } else {
-        Write-Host "cloudflared not found on PATH or D:\tools\cloudflared.exe — run with -NoTunnel or install cloudflared." -ForegroundColor Yellow
+        Write-Host "cloudflared not found on PATH, C:\tools, or D:\tools — run with -NoTunnel or install cloudflared." -ForegroundColor Yellow
     }
 }
