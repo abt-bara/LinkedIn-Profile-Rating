@@ -1334,9 +1334,9 @@
 /* Video player */
 .pdf-video-container {
   position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  margin: 28px 0;
+  width: min(310px, 100%, 31.5vh);
+  aspect-ratio: 9 / 16;
+  margin: 24px auto;
   overflow: hidden;
   border-radius: 16px;
   background: #000;
@@ -2995,7 +2995,7 @@
   }
 
   .pdf-video-container {
-    margin: 20px 0;
+    margin: 20px auto;
     border-radius: 10px;
   }
 

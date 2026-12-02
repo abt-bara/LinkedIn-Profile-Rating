@@ -915,7 +915,7 @@ export function ProfileCheckPage() {
 
             <div className="pdf-video-container">
               <video controls playsInline preload="metadata">
-                <source src="../../linked-guide.mp4" type="video/mp4" />
+                <source src="/linked-guide.mp4" type="video/mp4" />
                 Your browser does not support video playback.
               </video>
             </div>
