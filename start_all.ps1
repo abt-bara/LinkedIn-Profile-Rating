@@ -32,8 +32,8 @@ Write-Host " LinkedIn Profile Rater - Full Stack Launcher" -ForegroundColor Cyan
 Write-Host "============================================================"
 
 # 0. Ensure Node dependencies & frontend dist/ exist
-foreach ($dir in @("$Root\Backend\auth server", "$Root\Backend\gateway", "$Root\frontend")) {
-    if (-not (Test-Path (Join-Path $dir "node_modules"))) {
+foreach ($dir in @("$Root\Backend\auth server", "$Root\Backend\gateway", "$Root\Backend\linkedIn-auth-server", "$Root\frontend")) {
+    if ((Test-Path (Join-Path $dir "package.json")) -and (-not (Test-Path (Join-Path $dir "node_modules")))) {
         Write-Host "Installing npm dependencies in $dir..."
         Push-Location $dir; npm install; Pop-Location
     }
@@ -72,9 +72,18 @@ if ($RemoteAI -eq "") {
 Write-Host "[4/6] Starting DB Server (port 3003)..."
 Start-Process -FilePath "python" -ArgumentList "server.py" -WorkingDirectory "$Root\Backend\db-server" -WindowStyle Minimized
 
-# 4. Auth Server (port 3002) & Gateway (port 3001)
+# 4. Auth Server (port 3002), LinkedIn Auth Server (port 3005) & Gateway (port 3001)
 Write-Host "[5/6] Starting Auth Server (3002) and Gateway (3001)..."
 Start-Process -FilePath "node" -ArgumentList "--env-file=../shared/.env","server.js" -WorkingDirectory "$Root\Backend\auth server" -WindowStyle Minimized
+if ((Test-Path "$Root\Backend\linkedIn-auth-server\package.json") -and (Test-Path "$Root\Backend\linkedIn-auth-server\node_modules")) {
+    $envText = if (Test-Path "$Root\Backend\shared\.env") { Get-Content "$Root\Backend\shared\.env" -Raw } else { "" }
+    if ($envText -match "(?m)^LINKEDIN_CLIENT_ID=\S+" -and $envText -match "(?m)^LINKEDIN_CLIENT_SECRET=\S+") {
+        Write-Host "      Starting LinkedIn Auth Server (3005)..."
+        Start-Process -FilePath "node" -ArgumentList "--env-file=../shared/.env","server.js" -WorkingDirectory "$Root\Backend\linkedIn-auth-server" -WindowStyle Minimized
+    } else {
+        Write-Host "      Skipping LinkedIn Auth Server (3005): set LINKEDIN_CLIENT_ID/SECRET in Backend\shared\.env to enable OAuth." -ForegroundColor Yellow
+    }
+}
 Start-Process -FilePath "node" -ArgumentList "--env-file=../shared/.env","server.js" -WorkingDirectory "$Root\Backend\gateway" -WindowStyle Minimized
 
 # 5. Frontend production preview (port 4173)
