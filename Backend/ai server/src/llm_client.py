@@ -58,7 +58,7 @@ def resolve_ollama_model(preferred: Optional[str] = None) -> str:
     if any(m == target or m.split(":")[0] == target.split(":")[0] for m in models):
         chosen = target
     else:
-        candidates = ["linkedin-evaluator", "llama3.1", "llama3.2", "llama3", "mistral", "qwen2.5"]
+        candidates = ["qwen2.5", "linkedin-evaluator", "llama3.1", "llama3.2", "llama3", "mistral"]
         chosen = next(
             (m for prefix in candidates for m in models if m.startswith(prefix) and "vl" not in m.lower()),
             target,

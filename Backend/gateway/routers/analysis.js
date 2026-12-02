@@ -7,7 +7,28 @@ import { ACTIONS } from "../../shared/data/actions.js";
 
 const router = Router();
 const AI_SERVER_URL = (process.env.AI_SERVER_URL || config.server_url.ai_server).replace(/\/+$/, "");
+const AI_SERVER_API_KEY = (process.env.AI_SERVER_API_KEY || "").trim();
 const DB_SERVER_URL = (process.env.DB_SERVER_URL || config.server_url.db_server).replace(/\/+$/, "");
+const AI_JOB_TIMEOUT_MS = 600_000;
+const AI_POLL_INTERVAL_MS = 2_500;
+
+function aiHeaders() {
+  return AI_SERVER_API_KEY ? { "x-api-key": AI_SERVER_API_KEY } : {};
+}
+
+function buildAnalyzeForm(file, body) {
+  const form = new FormData();
+  form.append(
+    "file",
+    new Blob([file.buffer], { type: file.mimetype }),
+    file.originalname,
+  );
+  form.append("position_type", body?.position_type ?? "PFE");
+  form.append("domain", body?.domain ?? "AI");
+  form.append("level", body?.level ?? "Licence 3");
+  form.append("timeline", body?.timeline ?? "2025");
+  return form;
+}
 
 // Async analysis jobs (survives Cloudflare's 100s HTTP response limit for 10+ concurrent users)
 const JOB_TTL_MS = 30 * 60 * 1000;
@@ -134,41 +155,78 @@ function parseUpload(req, res, next) {
  *       503: { description: Upstream service unreachable }
  *       504: { description: Upstream service timed out }
  */
-async function runAnalysisPipeline({ file, body, cookie, userId, onProcessing }) {
-  const form = new FormData();
-  form.append(
-    "file",
-    new Blob([file.buffer], { type: file.mimetype }),
-    file.originalname,
-  );
-
-  // Forward optional objective fields from the request body (added by frontend)
-  const position_type = body?.position_type ?? "PFE";
-  const domain        = body?.domain        ?? "AI";
-  const level         = body?.level         ?? "Licence 3";
-  const timeline      = body?.timeline      ?? "2025";
-  form.append("position_type", position_type);
-  form.append("domain",        domain);
-  form.append("level",         level);
-  form.append("timeline",      timeline);
-
-  if (onProcessing) onProcessing();
-
-  const aiRes = await callService(
+async function requestRemoteAnalysis({ file, body, onProcessing }) {
+  const headers = aiHeaders();
+  const asyncRes = await callService(
     "analysis",
-    `${AI_SERVER_URL}/analyze`,
-    { method: "POST", body: form },
-    600_000,  // 10-minute timeout
+    `${AI_SERVER_URL}/analyze-async`,
+    { method: "POST", body: buildAnalyzeForm(file, body), headers },
+    30_000,
   );
-  if ([400, 415, 422].includes(aiRes.status)) {
+
+  // Older AI server fallback: single synchronous /analyze request
+  if (asyncRes.status === 404) {
+    if (onProcessing) onProcessing();
+    const syncRes = await callService(
+      "analysis",
+      `${AI_SERVER_URL}/analyze`,
+      { method: "POST", body: buildAnalyzeForm(file, body), headers },
+      AI_JOB_TIMEOUT_MS,
+    );
+    if ([400, 415, 422].includes(syncRes.status)) {
+      throw new UpstreamError("analysis", 400, "The file could not be analyzed.");
+    }
+    if (!syncRes.ok) {
+      console.error("analysis service status:", syncRes.status);
+      throw new UpstreamError("analysis", 502, "Analysis service failed.");
+    }
+    return readJson("analysis", syncRes);
+  }
+
+  if ([400, 415, 422].includes(asyncRes.status)) {
     throw new UpstreamError("analysis", 400, "The file could not be analyzed.");
   }
-  if (!aiRes.ok) {
-    console.error("analysis service status:", aiRes.status);
+  if (!asyncRes.ok) {
+    console.error("analysis service status:", asyncRes.status);
     throw new UpstreamError("analysis", 502, "Analysis service failed.");
   }
 
-  const data = await readJson("analysis", aiRes);
+  const submitted = await readJson("analysis", asyncRes);
+  if (!submitted?.job_id) {
+    throw new UpstreamError("analysis", 502, "Analysis service returned an invalid job.");
+  }
+
+  const deadline = Date.now() + AI_JOB_TIMEOUT_MS;
+  let notifiedProcessing = false;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, AI_POLL_INTERVAL_MS));
+    const statusRes = await callService(
+      "analysis",
+      `${AI_SERVER_URL}/analyze-status/${encodeURIComponent(submitted.job_id)}`,
+      { method: "GET", headers },
+      20_000,
+    );
+    if (!statusRes.ok) {
+      console.error("analysis status poll failed:", statusRes.status);
+      throw new UpstreamError("analysis", 502, "Analysis service failed.");
+    }
+    const jobState = await readJson("analysis", statusRes);
+    if (jobState?.status === "processing" && !notifiedProcessing) {
+      notifiedProcessing = true;
+      if (onProcessing) onProcessing();
+    } else if (jobState?.status === "done" && jobState?.result) {
+      return jobState.result;
+    } else if (jobState?.status === "error") {
+      console.error("analysis job error:", jobState.error);
+      throw new UpstreamError("analysis", 502, "Analysis service failed.");
+    }
+  }
+
+  throw new UpstreamError("analysis", 504, "Analysis service timed out.");
+}
+
+async function runAnalysisPipeline({ file, body, cookie, userId, onProcessing }) {
+  const data = await requestRemoteAnalysis({ file, body, onProcessing });
 
   // userId comes from the session (req.user) and goes last, so nobody can override it.
   const record = { ...data, user_id: Number(userId) };

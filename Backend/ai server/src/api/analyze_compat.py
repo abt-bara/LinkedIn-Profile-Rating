@@ -18,18 +18,90 @@ Expected response (must match what the gateway+DB server expects):
     "activity": 0-100
   }
 """
+import asyncio
 import json
-import tempfile
 import os
+import tempfile
+import time
+import uuid
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, File, Form, UploadFile, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
+from fastapi.security.api_key import APIKeyHeader
 import aiofiles
 
 from src.api.concurrency import semaphore
 
 router = APIRouter()
+
+_API_KEY = os.getenv("API_KEY", "").strip()
+_api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+_JOB_TTL_SECONDS = 30 * 60
+_compat_jobs: dict[str, dict] = {}
+
+
+def _verify_compat_key(key: Optional[str] = Depends(_api_key_header)) -> Optional[str]:
+    if _API_KEY and key != _API_KEY:
+        raise HTTPException(401, "Invalid or missing API key")
+    return key
+
+
+def _prune_compat_jobs() -> None:
+    cutoff = time.time() - _JOB_TTL_SECONDS
+    expired = [jid for jid, job in _compat_jobs.items() if job["created_at"] < cutoff]
+    for jid in expired:
+        _compat_jobs.pop(jid, None)
+
+
+def _build_objective(
+    position_type: Optional[str],
+    domain: Optional[str],
+    level: Optional[str],
+    timeline: Optional[str],
+) -> dict:
+    return {
+        "position_type": position_type or "PFE",
+        "domain": domain or "AI",
+        "level": level or "Licence 3",
+        "timeline": timeline or "2025",
+    }
+
+
+async def _save_temp_pdf(file: UploadFile) -> str:
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(400, "Only PDF files accepted")
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+        tmp_path = tmp.name
+    content = await file.read()
+    async with aiofiles.open(tmp_path, "wb") as f:
+        await f.write(content)
+    return tmp_path
+
+
+def _unlink_silent(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+async def _run_compat_job(job_id: str, tmp_path: str, objective: dict) -> None:
+    loop = asyncio.get_running_loop()
+    try:
+        async with semaphore:
+            _compat_jobs[job_id]["status"] = "processing"
+            result = await loop.run_in_executor(
+                None,
+                lambda: _run_evaluation(tmp_path, objective),
+            )
+        _compat_jobs[job_id]["status"] = "done"
+        _compat_jobs[job_id]["result"] = result
+    except Exception as exc:
+        _compat_jobs[job_id]["status"] = "error"
+        _compat_jobs[job_id]["error"] = str(exc)
+    finally:
+        _unlink_silent(tmp_path)
 
 
 @router.post("/analyze")
@@ -39,49 +111,67 @@ async def analyze_compat(
     domain: Optional[str] = Form("AI"),
     level: Optional[str] = Form("Licence 3"),
     timeline: Optional[str] = Form("2025"),
+    _key: Optional[str] = Depends(_verify_compat_key),
 ):
     """
     Compatibility endpoint matching the gateway's expected format.
     Accepts 'file' (not 'pdf'), maps to our evaluator, returns 8-score JSON.
     Uses the shared semaphore so concurrent requests queue safely.
     """
-    # Validate file type
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(400, "Only PDF files accepted")
-
-    # Save uploaded PDF to temp file
-    suffix = ".pdf"
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp_path = tmp.name
-
+    tmp_path = await _save_temp_pdf(file)
     try:
-        content = await file.read()
-        async with aiofiles.open(tmp_path, "wb") as f:
-            await f.write(content)
-
-        objective = {
-            "position_type": position_type or "PFE",
-            "domain": domain or "AI",
-            "level": level or "Licence 3",
-            "timeline": timeline or "2025",
-        }
-
-        # Run evaluation inside shared concurrency semaphore (FastAPI thread pool)
-        import asyncio
+        objective = _build_objective(position_type, domain, level, timeline)
         loop = asyncio.get_running_loop()
         async with semaphore:
             result = await loop.run_in_executor(
                 None,
-                lambda: _run_evaluation(tmp_path, objective)
+                lambda: _run_evaluation(tmp_path, objective),
             )
-
         return result
-
     finally:
-        try:
-            os.unlink(tmp_path)
-        except Exception:
-            pass
+        _unlink_silent(tmp_path)
+
+
+@router.post("/analyze-async", status_code=202)
+async def analyze_compat_async(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(..., description="LinkedIn PDF export"),
+    position_type: Optional[str] = Form("PFE"),
+    domain: Optional[str] = Form("AI"),
+    level: Optional[str] = Form("Licence 3"),
+    timeline: Optional[str] = Form("2025"),
+    _key: Optional[str] = Depends(_verify_compat_key),
+):
+    """Queue gateway-format PDF evaluation immediately so remote HTTP bridges never time out."""
+    _prune_compat_jobs()
+    tmp_path = await _save_temp_pdf(file)
+    job_id = str(uuid.uuid4())
+    _compat_jobs[job_id] = {
+        "status": "queued",
+        "created_at": time.time(),
+        "result": None,
+        "error": None,
+    }
+    objective = _build_objective(position_type, domain, level, timeline)
+    background_tasks.add_task(_run_compat_job, job_id, tmp_path, objective)
+    return {"job_id": job_id, "status": "queued"}
+
+
+@router.get("/analyze-status/{job_id}")
+async def analyze_compat_status(
+    job_id: str,
+    _key: Optional[str] = Depends(_verify_compat_key),
+):
+    """Poll status for a queued /analyze-async job."""
+    job = _compat_jobs.get(job_id)
+    if job is None:
+        raise HTTPException(404, f"Job '{job_id}' not found")
+    payload: dict = {"job_id": job_id, "status": job["status"]}
+    if job["status"] == "done":
+        payload["result"] = job["result"]
+    elif job["status"] == "error":
+        payload["error"] = job["error"]
+    return payload
 
 
 def _run_evaluation(pdf_path: str, objective: dict) -> dict:
