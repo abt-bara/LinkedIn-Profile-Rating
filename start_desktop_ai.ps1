@@ -20,7 +20,7 @@ Push-Location $AiDir
 python -c "import fastapi, chromadb, ollama, pdfplumber, aiofiles, httpx, uvicorn, dotenv" 2>$null
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[0/4] Installing AI server Python dependencies..."
-    pip install -r requirements.txt
+    python -m pip install -r requirements.txt
 }
 if (-not (Test-Path (Join-Path $AiDir "data\chroma_db"))) {
     Write-Host "[0/4] Building RAG knowledge base (ChromaDB)..."
